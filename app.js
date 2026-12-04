@@ -1522,7 +1522,7 @@ function initUserSession() {
                 
                 // Developer check & personalization
                 if (displayNameEl) {
-                    const devEmails = ["sanjam@candour.co.in", "stutio2465@gmail.com", "lovina@candour.co.in"];
+                    const devEmails = ["sanjam@candour.co.in", "stutio2465@gmail.com"];
                     const briefingBtn = document.getElementById("nav-btn-briefing");
                     const resourceHubBtn = document.getElementById("nav-btn-resource-hub");
                     if (devEmails.includes(state.currentUserEmail)) {
@@ -3223,7 +3223,7 @@ function adjustClientSpecificOptions(client) {
     checkReadOnlyPermissions();
 }
 
-const ADMIN_EMAILS = ["sanjam@candour.co.in", "stutio2465@gmail.com", "lovina@candour.co.in"];
+const ADMIN_EMAILS = ["sanjam@candour.co.in", "stutio2465@gmail.com"];
 
 function isUserRevoked(email) {
     if (!email) return false;
@@ -4302,7 +4302,7 @@ function resetFilters() {
 // Switch between navigation tabs
 function switchTab(tabName) {
     if (tabName === 'briefing' || tabName === 'resource-hub') {
-        const devEmails = ["sanjam@candour.co.in", "stutio2465@gmail.com", "lovina@candour.co.in"];
+        const devEmails = ["sanjam@candour.co.in", "stutio2465@gmail.com"];
         if (!devEmails.includes(state.currentUserEmail)) {
             tabName = 'dashboard';
         }
