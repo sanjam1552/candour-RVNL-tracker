@@ -13,3 +13,6 @@ Thumbs.db
 
 # Node modules (if any in future)
 node_modules/
+
+# Local UI backups
+backups/

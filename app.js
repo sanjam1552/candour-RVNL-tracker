@@ -561,6 +561,8 @@ const state = {
     currentReportPrItems: [],
     draggingPub: false,
     userPermissions: {}, // email -> { client -> "Full"|"ReadOnly"|"None" }
+    revokedUsers: [], // lowercased emails permanently removed / blocked
+    _configListenerAttached: false,
     trackerMode: 'unified'
 };
 
@@ -991,65 +993,72 @@ document.addEventListener("DOMContentLoaded", () => {
     initHeroCanvas();
 });
 
-// Generative background wave lines animation inside dashboard hero banner
+// Candour Chromatic Silk Wave animation inside dashboard hero banner (pauses off-tab to save battery)
 function initHeroCanvas() {
     const canvas = document.getElementById('hero-canvas');
     if (!canvas) return;
     const ctx = canvas.getContext('2d');
-    let animationFrameId;
+    const dashboardSec = document.getElementById('dashboard');
+
+    let width = 0;
+    let height = 0;
 
     function resize() {
+        if (!canvas.parentNode) return;
         const rect = canvas.parentNode.getBoundingClientRect();
-        canvas.width = rect.width;
-        canvas.height = rect.height;
+        if (rect.width > 0 && rect.height > 0) {
+            width = rect.width;
+            height = rect.height;
+            canvas.width = width;
+            canvas.height = height;
+        }
     }
 
     resize();
+    if (typeof ResizeObserver !== 'undefined' && canvas.parentNode) {
+        const ro = new ResizeObserver(resize);
+        ro.observe(canvas.parentNode);
+    }
     window.addEventListener('resize', resize);
 
     let offset = 0;
     function draw() {
-        // Dynamic dimension check to handle initial container load timing issues
-        const rect = canvas.parentNode.getBoundingClientRect();
-        if (canvas.width !== rect.width || canvas.height !== rect.height) {
-            canvas.width = rect.width;
-            canvas.height = rect.height;
-        }
-
-        ctx.clearRect(0, 0, canvas.width, canvas.height);
-        
-        if (canvas.width === 0 || canvas.height === 0) {
-            animationFrameId = requestAnimationFrame(draw);
+        const isDashboardVisible = !dashboardSec || dashboardSec.classList.contains('active');
+        if (document.hidden || !isDashboardVisible) {
+            setTimeout(() => requestAnimationFrame(draw), 400);
             return;
         }
 
-        const linesCount = 15; // Parallel mesh ribbon lines
-        const width = canvas.width;
-        const height = canvas.height;
-        
-        ctx.lineWidth = 1.1;
-        
+        if (width === 0 || height === 0) {
+            resize();
+            requestAnimationFrame(draw);
+            return;
+        }
+
+        ctx.clearRect(0, 0, width, height);
+        const linesCount = 18;
+        ctx.lineWidth = 1.25;
+
         for (let i = 0; i < linesCount; i++) {
             ctx.beginPath();
-            
-            // Phase and amplitude calculations for organic movement
-            const phase = offset + (i * 0.06);
-            const amplitude = 32 + Math.sin(offset * 0.3 + i * 0.18) * 15;
-            const yCenter = height / 2 + Math.sin(offset * 0.12 + i * 0.06) * 10;
-            
-            // Pronounced opacity values starting at 0.15 up to 0.38 for maximum visibility
-            const lineOpacity = 0.14 + (i * 0.016);
+            const phase = offset + (i * 0.075);
+            const amplitude = 30 + Math.sin(offset * 0.32 + i * 0.2) * 16;
+            const yCenter = height * 0.54 + Math.sin(offset * 0.14 + i * 0.08) * 12;
+
+            const ratio = i / (linesCount - 1);
+            const alpha = 0.14 + ratio * 0.24;
             const grad = ctx.createLinearGradient(0, 0, width, 0);
-            grad.addColorStop(0, 'rgba(255, 255, 255, 0)');
-            grad.addColorStop(0.18, `rgba(255, 255, 255, ${lineOpacity})`);
-            grad.addColorStop(0.82, `rgba(255, 255, 255, ${lineOpacity})`);
-            grad.addColorStop(1, 'rgba(255, 255, 255, 0)');
+            grad.addColorStop(0, 'rgba(230, 0, 153, 0)');
+            grad.addColorStop(0.18, `rgba(230, 0, 153, ${alpha})`);
+            grad.addColorStop(0.52, `rgba(255, 59, 141, ${(alpha * 1.15).toFixed(3)})`);
+            grad.addColorStop(0.78, `rgba(255, 123, 28, ${alpha})`);
+            grad.addColorStop(0.9, `rgba(249, 245, 248, ${(alpha * 0.6).toFixed(3)})`);
+            grad.addColorStop(1, 'rgba(255, 123, 28, 0)');
             ctx.strokeStyle = grad;
-            
+
             for (let x = 0; x <= width; x += 6) {
-                const angle = (x / width) * Math.PI * 2 * 0.95 + phase;
-                const y = yCenter + Math.sin(angle) * amplitude + Math.cos(angle * 0.45) * (amplitude * 0.35);
-                
+                const angle = (x / width) * Math.PI * 2 * 1.05 + phase;
+                const y = yCenter + Math.sin(angle) * amplitude + Math.cos(angle * 0.45) * (amplitude * 0.38);
                 if (x === 0) {
                     ctx.moveTo(x, y);
                 } else {
@@ -1058,9 +1067,9 @@ function initHeroCanvas() {
             }
             ctx.stroke();
         }
-        
-        offset += 0.0025; // Elegant, slow-flowing wave movement
-        animationFrameId = requestAnimationFrame(draw);
+
+        offset += 0.0032;
+        requestAnimationFrame(draw);
     }
 
     draw();
@@ -1127,8 +1136,17 @@ async function loadData() {
             state.settingsPassword = configData.password || null;
             state.googleSheetSyncUrl = configData.googleSheetSyncUrl || "";
             state.userPermissions = configData.userPermissions || {};
+            state.revokedUsers = Array.isArray(configData.revokedUsers)
+                ? [...new Set(configData.revokedUsers.map(e => String(e).trim().toLowerCase()).filter(Boolean))]
+                : [];
+
+            // Immediate lockout if this logged-in account has been revoked
+            if (state.currentUserEmail && isUserRevoked(state.currentUserEmail)) {
+                enforceRevokedLockout(state.currentUserEmail);
+                return;
+            }
             
-            // Seed defaults so admin doesn't have to add them manually
+            // Seed defaults only if not already present and never if revoked
             const seedEmails = [
                 "sanjam@candour.co.in",
                 "lovina@candour.co.in",
@@ -1149,7 +1167,9 @@ async function loadData() {
             let needsSave = false;
             seedEmails.forEach(e => {
                 const lowerEmail = e.toLowerCase();
-                if (!state.userPermissions[lowerEmail]) {
+                if (isUserRevoked(lowerEmail)) return;
+                const alreadyExists = Object.keys(state.userPermissions).some(k => k.toLowerCase() === lowerEmail);
+                if (!alreadyExists) {
                     state.userPermissions[lowerEmail] = {
                         isAdmin: ADMIN_EMAILS.includes(lowerEmail)
                     };
@@ -1160,21 +1180,23 @@ async function loadData() {
                 }
             });
             
-            // Auto register current user email if they just logged in and are missing from the list
+            // Auto register current user email if they just logged in and are missing from the list (never if revoked)
             if (state.currentUserEmail) {
                 const currentLower = state.currentUserEmail.toLowerCase();
-                const matchedUserKey = Object.keys(state.userPermissions).find(k => k.toLowerCase() === currentLower);
-                if (!matchedUserKey) {
-                    const isSuper = ADMIN_EMAILS.includes(currentLower);
-                    state.userPermissions[currentLower] = {
-                        isAdmin: isSuper
-                    };
-                    ALL_CLIENTS.forEach(client => {
-                        // Super admins get Full access automatically, others default to None (Access Pending)
-                        state.userPermissions[currentLower][client] = isSuper ? "Full" : "None";
-                    });
-                    state.userPermissions[currentLower]["Green Shine Solar"] = isSuper ? "Full" : "None";
-                    needsSave = true;
+                if (!isUserRevoked(currentLower)) {
+                    const matchedUserKey = Object.keys(state.userPermissions).find(k => k.toLowerCase() === currentLower);
+                    if (!matchedUserKey) {
+                        const isSuper = ADMIN_EMAILS.includes(currentLower);
+                        state.userPermissions[currentLower] = {
+                            isAdmin: isSuper
+                        };
+                        ALL_CLIENTS.forEach(client => {
+                            // Super admins get Full access automatically, others default to None (Access Pending)
+                            state.userPermissions[currentLower][client] = isSuper ? "Full" : "None";
+                        });
+                        state.userPermissions[currentLower]["Green Shine Solar"] = isSuper ? "Full" : "None";
+                        needsSave = true;
+                    }
                 }
             }
             
@@ -1190,12 +1212,46 @@ async function loadData() {
             });
             
             if (needsSave) {
-                configRef.set({ userPermissions: state.userPermissions }, { merge: true })
-                    .catch(err => console.error("Error saving seeded permissions:", err));
+                configRef.update({ userPermissions: state.userPermissions })
+                    .catch(err => {
+                        if (err && err.code === 'not-found') {
+                            return configRef.set({ userPermissions: state.userPermissions }, { merge: true });
+                        }
+                        console.error("Error saving seeded permissions:", err);
+                    });
             }
             
             localStorage.setItem("rvnl_user_permissions", JSON.stringify(state.userPermissions));
             
+            // Real-time listener on settings_config so revoked open tabs lock out immediately
+            if (!state._configListenerAttached) {
+                state._configListenerAttached = true;
+                let skipInitialConfigSnapshot = true;
+                configRef.onSnapshot(liveSnap => {
+                    if (skipInitialConfigSnapshot) {
+                        skipInitialConfigSnapshot = false;
+                        return;
+                    }
+                    if (!liveSnap.exists) return;
+                    const liveData = liveSnap.data();
+                    state.revokedUsers = Array.isArray(liveData.revokedUsers)
+                        ? [...new Set(liveData.revokedUsers.map(e => String(e).trim().toLowerCase()).filter(Boolean))]
+                        : [];
+                    if (liveData.userPermissions) {
+                        state.userPermissions = liveData.userPermissions;
+                        localStorage.setItem("rvnl_user_permissions", JSON.stringify(state.userPermissions));
+                    }
+                    if (state.currentUserEmail && isUserRevoked(state.currentUserEmail)) {
+                        enforceRevokedLockout(state.currentUserEmail);
+                        return;
+                    }
+                    checkReadOnlyPermissions();
+                    if (state.activeTab === 'settings') {
+                        renderPermissionsMatrix();
+                    }
+                }, err => console.warn("Settings listener warning:", err));
+            }
+
             // Refresh Developer Chat side list if loaded
             if (typeof renderChatSidebarList === "function") {
                 renderChatSidebarList("");
@@ -1204,6 +1260,7 @@ async function loadData() {
         } else {
             state.settingsPassword = null;
             state.googleSheetSyncUrl = "";
+            state.revokedUsers = [];
         }
         
         // Populate Google Sheet Sync UI
@@ -2770,6 +2827,36 @@ function setupEventListeners() {
                 renderClientSwitcher(e.target.value);
             });
         }
+
+        // Studio shortcuts: Cmd/Ctrl+K (global search), Cmd/Ctrl+J (workspace switcher), Escape (close switcher)
+        document.addEventListener("keydown", (e) => {
+            const isMod = e.metaKey || e.ctrlKey;
+            const key = (e.key || "").toLowerCase();
+            if (isMod && key === "k") {
+                e.preventDefault();
+                const searchEl = document.getElementById("global-search");
+                if (searchEl) {
+                    searchEl.focus();
+                    searchEl.select();
+                }
+                return;
+            }
+            if (isMod && key === "j") {
+                e.preventDefault();
+                const switcherWelcome = document.getElementById("client-switcher-welcome");
+                if (switcherWelcome) switcherWelcome.textContent = "Select Workspace";
+                const willOpen = clientDropdownList.classList.contains("hidden");
+                clientDropdownList.classList.toggle("hidden");
+                if (willOpen) {
+                    renderClientSwitcher(document.getElementById("client-switcher-search")?.value || "");
+                    setTimeout(() => document.getElementById("client-switcher-search")?.focus(), 40);
+                }
+                return;
+            }
+            if (e.key === "Escape" && !clientDropdownList.classList.contains("hidden")) {
+                clientDropdownList.classList.add("hidden");
+            }
+        });
         
         // Reset logo on mouseleave from switcher container area
         const clientGridScroll = document.getElementById("client-switcher-scroll-area");
@@ -3138,6 +3225,34 @@ function adjustClientSpecificOptions(client) {
 
 const ADMIN_EMAILS = ["sanjam@candour.co.in", "stutio2465@gmail.com", "lovina@candour.co.in"];
 
+function isUserRevoked(email) {
+    if (!email) return false;
+    const lowerEmail = String(email).trim().toLowerCase();
+    if (ADMIN_EMAILS.includes(lowerEmail)) return false;
+    return Array.isArray(state.revokedUsers) && state.revokedUsers.includes(lowerEmail);
+}
+
+function enforceRevokedLockout(email) {
+    const overlay = document.getElementById("login-modal-overlay");
+    const errorMsgEl = document.getElementById("login-error-msg");
+    const accessPendingOverlay = document.getElementById("access-pending-overlay");
+    const displayNameEl = document.getElementById("user-display-name");
+
+    if (accessPendingOverlay) accessPendingOverlay.style.display = "none";
+    firebase.auth().signOut().finally(() => {
+        state.currentUser = "";
+        state.currentUserEmail = "";
+        state.tasks = [];
+        if (displayNameEl) displayNameEl.textContent = "...";
+        if (overlay) overlay.style.display = "flex";
+        if (errorMsgEl) {
+            errorMsgEl.textContent = `Access Revoked: ${email || "This account"} no longer has permission to access Candour Hub.`;
+            errorMsgEl.style.display = "block";
+        }
+        hidePreloader();
+    });
+}
+
 function getUserClientPermission(email, client) {
     if (!email) return "None";
     const lowerEmail = email.toLowerCase();
@@ -3155,6 +3270,11 @@ function getUserClientPermission(email, client) {
             }
         }
         return "Full";
+    }
+
+    // Revoked / offboarded accounts have zero access everywhere
+    if (isUserRevoked(lowerEmail)) {
+        return "None";
     }
 
     // 1. Check if there is an explicit permission entry for this user first
@@ -3371,6 +3491,11 @@ function checkUserIsAdmin(email) {
     if (ADMIN_EMAILS.includes(lowerEmail)) {
         return true;
     }
+
+    // Revoked accounts are never admins
+    if (isUserRevoked(lowerEmail)) {
+        return false;
+    }
     
     // 2. Read from database permissions (case-insensitive)
     if (state.userPermissions) {
@@ -3437,7 +3562,9 @@ function renderPermissionsMatrix() {
     
     // 2. Build Body Rows
     body.innerHTML = "";
-    let users = Object.keys(state.userPermissions || {}).sort();
+    let users = Object.keys(state.userPermissions || {})
+        .filter(u => !isUserRevoked(u))
+        .sort();
     
     const searchInput = document.getElementById("permissions-search");
     const searchQuery = searchInput ? searchInput.value.trim().toLowerCase() : "";
@@ -3449,10 +3576,11 @@ function renderPermissionsMatrix() {
         body.innerHTML = `
             <tr>
                 <td colspan="4" style="text-align: center; padding: 20px; color: var(--text-muted);">
-                    No team member permission mappings configured yet. Click "Add User" to begin.
+                    No team member permission mappings found.
                 </td>
             </tr>
         `;
+        renderRevokedUsersList();
         return;
     }
     
@@ -3462,6 +3590,8 @@ function renderPermissionsMatrix() {
         
         const userIsAdmin = checkUserIsAdmin(userEmail);
         const isSuperAdmin = ADMIN_EMAILS.includes(userEmail.toLowerCase());
+        const isSelf = state.currentUserEmail && userEmail.toLowerCase() === state.currentUserEmail.toLowerCase();
+        const lockRemove = isSuperAdmin || isSelf;
         
         // Count active client assignments (ReadOnly or Full), ignoring internal aliases
         const userPerms = state.userPermissions[userEmail] || {};
@@ -3489,7 +3619,9 @@ function renderPermissionsMatrix() {
                 <button type="button" class="btn btn-secondary-sm edit-permissions-btn" data-user="${userEmail}" style="padding: 6px 12px; font-size: 12px; font-weight: 600; display: inline-flex; align-items: center; gap: 6px;">
                     <i class="fa-solid fa-user-gear"></i> Edit Permissions
                 </button>
-                <button type="button" class="btn btn-danger-sm remove-user-perm-btn" data-user="${userEmail}" style="padding: 6px 12px; font-size: 12px; font-weight: 600; display: inline-flex; align-items: center; gap: 6px;">
+                <button type="button" class="btn btn-danger-sm remove-user-perm-btn" data-user="${userEmail}" 
+                    ${lockRemove ? `disabled title="${isSuperAdmin ? 'Super Admin cannot be removed' : 'You cannot remove your own account'}"` : ""}
+                    style="padding: 6px 12px; font-size: 12px; font-weight: 600; display: inline-flex; align-items: center; gap: 6px; ${lockRemove ? 'opacity: 0.4; cursor: not-allowed;' : ''}">
                     <i class="fa-solid fa-user-minus"></i> Remove
                 </button>
             </td>
@@ -3515,12 +3647,74 @@ function renderPermissionsMatrix() {
     
     // Wire up remove button click listeners
     body.querySelectorAll(".remove-user-perm-btn").forEach(btn => {
-        btn.addEventListener("click", async (e) => {
+        btn.addEventListener("click", async () => {
             const user = btn.getAttribute("data-user");
-            if (confirm(`Are you sure you want to remove all custom permissions for ${user}?`)) {
-                delete state.userPermissions[user];
-                await handleSavePermissions();
+            const lowerUser = user ? user.toLowerCase() : "";
+            if (!lowerUser || ADMIN_EMAILS.includes(lowerUser) || (state.currentUserEmail && lowerUser === state.currentUserEmail.toLowerCase())) {
+                return;
             }
+            if (confirm(`Remove ${user} from Candour Hub?\n\nThey will be signed out immediately and permanently blocked from accessing the platform. All tasks they previously created will remain safely intact.`)) {
+                // Delete all case-matching keys cleanly
+                Object.keys(state.userPermissions || {}).forEach(k => {
+                    if (k.toLowerCase() === lowerUser) {
+                        delete state.userPermissions[k];
+                    }
+                });
+                if (!Array.isArray(state.revokedUsers)) state.revokedUsers = [];
+                if (!state.revokedUsers.includes(lowerUser)) {
+                    state.revokedUsers.push(lowerUser);
+                }
+                await handleSavePermissions(`Removed ${user} and revoked platform access.`);
+            }
+        });
+    });
+
+    renderRevokedUsersList();
+}
+
+function renderRevokedUsersList() {
+    const section = document.getElementById("revoked-users-section");
+    const listEl = document.getElementById("revoked-users-list");
+    const countEl = document.getElementById("revoked-users-count");
+    if (!section || !listEl) return;
+
+    const revoked = (state.revokedUsers || []).filter(e => e && !ADMIN_EMAILS.includes(e.toLowerCase())).sort();
+    if (countEl) countEl.textContent = String(revoked.length);
+
+    if (revoked.length === 0) {
+        section.style.display = "none";
+        listEl.innerHTML = "";
+        return;
+    }
+
+    section.style.display = "block";
+    listEl.innerHTML = revoked.map(email => `
+        <div style="display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 14px; border: 1px solid var(--border-color); border-radius: 6px; background: var(--bg-primary);">
+            <div style="display: flex; align-items: center; gap: 10px;">
+                <span style="font-size: 13px; font-weight: 500; color: var(--text-secondary);">${email}</span>
+                <span style="font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.08em; padding: 2px 7px; border-radius: 4px; background: rgba(239, 68, 68, 0.14); color: var(--accent-red);">Revoked</span>
+            </div>
+            <button type="button" class="btn btn-secondary btn-sm restore-revoked-user-btn" data-user="${email}" style="padding: 5px 12px; font-size: 11px;">
+                <i class="fa-solid fa-rotate-left"></i> Restore Access
+            </button>
+        </div>
+    `).join("");
+
+    listEl.querySelectorAll(".restore-revoked-user-btn").forEach(btn => {
+        btn.addEventListener("click", async () => {
+            const email = btn.getAttribute("data-user");
+            const lowerEmail = email ? email.toLowerCase() : "";
+            if (!lowerEmail) return;
+            if (!confirm(`Restore ${email} back to the active permissions matrix? They will start with No Access until you assign clients.`)) return;
+
+            state.revokedUsers = (state.revokedUsers || []).filter(e => e.toLowerCase() !== lowerEmail);
+            state.userPermissions[lowerEmail] = { isAdmin: false };
+            getClientList().forEach(client => {
+                state.userPermissions[lowerEmail][client] = "None";
+            });
+            state.userPermissions[lowerEmail]["Green Shine Solar"] = "None";
+
+            await handleSavePermissions(`Restored ${email}. Click Edit Permissions to assign their clients.`);
         });
     });
 }
@@ -3659,7 +3853,7 @@ function renderPermissionsDrawerGrid(searchQuery = "") {
     });
 }
 
-function handleAddUserPermission() {
+async function handleAddUserPermission() {
     const emailInput = document.getElementById("new-user-email");
     if (!emailInput) return;
     
@@ -3667,6 +3861,14 @@ function handleAddUserPermission() {
     if (!email) {
         alert("Please enter a valid email address.");
         return;
+    }
+
+    const wasRevoked = isUserRevoked(email);
+    if (wasRevoked) {
+        if (!confirm(`${email} is currently in the Revoked / Offboarded list. Restore them to active permissions with No Access until you assign clients?`)) {
+            return;
+        }
+        state.revokedUsers = (state.revokedUsers || []).filter(e => e.toLowerCase() !== email);
     }
     
     const exists = Object.keys(state.userPermissions || {}).some(k => k.toLowerCase() === email);
@@ -3686,20 +3888,42 @@ function handleAddUserPermission() {
     
     emailInput.value = "";
     renderPermissionsMatrix();
+    if (wasRevoked) {
+        await handleSavePermissions(`Restored ${email}. Click Edit Permissions to assign their clients.`);
+    }
 }
 
-async function handleSavePermissions() {
+async function handleSavePermissions(msgOrEvent) {
+    const successMessage = (typeof msgOrEvent === "string" && msgOrEvent.trim())
+        ? msgOrEvent
+        : "User permissions saved successfully!";
     setSyncStatus('saving');
     const configRef = db.collection('rvnl_tracker').doc('settings_config');
+    const payload = {
+        userPermissions: state.userPermissions || {},
+        revokedUsers: state.revokedUsers || [],
+        lastUpdated: firebase.firestore.FieldValue.serverTimestamp()
+    };
     try {
-        await configRef.set({
-            userPermissions: state.userPermissions,
-            lastUpdated: firebase.firestore.FieldValue.serverTimestamp()
-        }, { merge: true });
+        try {
+            // Use .update() so deleted user keys are actually removed from the Firestore map instead of merged back
+            await configRef.update(payload);
+        } catch (updateErr) {
+            if (updateErr && updateErr.code === 'not-found') {
+                await configRef.set(payload, { merge: true });
+            } else {
+                throw updateErr;
+            }
+        }
         
         localStorage.setItem("rvnl_user_permissions", JSON.stringify(state.userPermissions));
         setSyncStatus('synced');
-        alert("User permissions saved successfully!");
+        renderPermissionsMatrix();
+        if (typeof showToast === "function") {
+            showToast("Permissions Updated", successMessage);
+        } else {
+            alert(successMessage);
+        }
         
         // Re-evaluate current user permissions and apply limits immediately
         checkReadOnlyPermissions();
@@ -6100,8 +6324,20 @@ function renderTrendChart() {
     if (state.charts.trend) state.charts.trend.destroy();
 
     const isDark = document.documentElement.getAttribute("data-theme") === "dark";
-    const labelColor = isDark ? "#9ca3af" : "#4b5563";
-    const gridColor = isDark ? "rgba(255,255,255,0.06)" : "rgba(0,0,0,0.06)";
+    const labelColor = isDark ? "rgba(249, 245, 248, 0.72)" : "#3a3446";
+    const gridColor = isDark ? "rgba(255,255,255,0.06)" : "rgba(24,16,36,0.07)";
+
+    const makeBarGradient = (topColor, bottomColor) => {
+        const g = ctx.createLinearGradient(0, 0, 0, 260);
+        g.addColorStop(0, topColor);
+        g.addColorStop(1, bottomColor);
+        return g;
+    };
+
+    const magentaGrad = makeBarGradient('#e60099', '#ff6a1a');
+    const violetGrad = makeBarGradient('#9333ea', '#7b1fa2');
+    const emeraldGrad = makeBarGradient('#10b981', '#059669');
+    const amberGrad = makeBarGradient('#ffaa2b', '#ff6a1a');
 
     let datasets = [];
     if (isPROnlyClient(state.activeClient)) {
@@ -6117,20 +6353,20 @@ function renderTrendChart() {
             {
                 label: 'PR Tasks',
                 data: tasksCountData,
-                backgroundColor: '#8b5cf6',
-                borderRadius: 4
+                backgroundColor: violetGrad,
+                borderRadius: 3
             },
             {
                 label: 'Coverages Secured',
                 data: coveragesCountData,
-                backgroundColor: '#3b82f6',
-                borderRadius: 4
+                backgroundColor: magentaGrad,
+                borderRadius: 3
             },
             {
                 label: 'Digital Campaigns',
                 data: dcData,
-                backgroundColor: '#ec4899',
-                borderRadius: 4
+                backgroundColor: amberGrad,
+                borderRadius: 3
             }
         ];
     } else if (state.activeClient === "iCode") {
@@ -6144,14 +6380,14 @@ function renderTrendChart() {
             {
                 label: 'Organic Campaigns',
                 data: organicData,
-                backgroundColor: '#3b82f6',
-                borderRadius: 4
+                backgroundColor: emeraldGrad,
+                borderRadius: 3
             },
             {
                 label: 'Paid Campaigns',
                 data: paidData,
-                backgroundColor: '#ef4444',
-                borderRadius: 4
+                backgroundColor: magentaGrad,
+                borderRadius: 3
             }
         ];
     } else {
@@ -6159,8 +6395,8 @@ function renderTrendChart() {
             {
                 label: 'Social Media',
                 data: smData,
-                backgroundColor: '#3b82f6',
-                borderRadius: 4
+                backgroundColor: emeraldGrad,
+                borderRadius: 3
             }
         ];
 
@@ -6168,8 +6404,8 @@ function renderTrendChart() {
             datasets.push({
                 label: 'PR Activities',
                 data: prData,
-                backgroundColor: '#8b5cf6',
-                borderRadius: 4
+                backgroundColor: violetGrad,
+                borderRadius: 3
             });
         }
 
@@ -6177,8 +6413,8 @@ function renderTrendChart() {
             datasets.push({
                 label: 'Creative Collateral',
                 data: creativeData,
-                backgroundColor: '#f59e0b',
-                borderRadius: 4
+                backgroundColor: amberGrad,
+                borderRadius: 3
             });
         }
 
@@ -6186,8 +6422,8 @@ function renderTrendChart() {
             datasets.push({
                 label: 'Digital Campaigns',
                 data: dcData,
-                backgroundColor: '#ec4899',
-                borderRadius: 4
+                backgroundColor: magentaGrad,
+                borderRadius: 3
             });
         }
     }
@@ -6203,17 +6439,17 @@ function renderTrendChart() {
             maintainAspectRatio: false,
             plugins: {
                 legend: {
-                    labels: { color: labelColor, font: { family: 'Inter' } }
+                    labels: { color: labelColor, font: { family: "'Plus Jakarta Sans', sans-serif", size: 12 }, usePointStyle: true, pointStyle: 'rect', boxWidth: 10, boxHeight: 10 }
                 }
             },
             scales: {
                 x: {
                     grid: { display: false },
-                    ticks: { color: labelColor }
+                    ticks: { color: labelColor, font: { family: "'Plus Jakarta Sans', sans-serif", size: 12 } }
                 },
                 y: {
                     grid: { color: gridColor },
-                    ticks: { color: labelColor }
+                    ticks: { color: labelColor, font: { family: "'Plus Jakarta Sans', sans-serif", size: 12 } }
                 }
             }
         }
@@ -6251,7 +6487,7 @@ function renderShareChart() {
             });
         });
         dataVals = [positiveCount, neutralCount, negativeCount];
-        bgColors = ['#10b981', '#94a3b8', '#ef4444'];
+        bgColors = ['#10b981', '#70687e', '#e60099'];
     } else if (state.activeClient === "iCode") {
         if (titleEl) titleEl.textContent = "Center Share";
         if (subTitleEl) subTitleEl.textContent = "Distribution by centers";
@@ -6262,7 +6498,7 @@ function renderShareChart() {
             clientTasks.filter(t => t.centers && t.centers.includes('Murphy') && t.status === 'Published/Closed').length,
             clientTasks.filter(t => t.centers && t.centers.includes('Redmond') && t.status === 'Published/Closed').length
         ];
-        bgColors = ['#3b82f6', '#f59e0b', '#ef4444'];
+        bgColors = ['#e60099', '#ffaa2b', '#7b1fa2'];
     } else {
         if (titleEl) titleEl.textContent = "Category Share";
         if (subTitleEl) subTitleEl.textContent = "Distribution of assets";
@@ -6273,7 +6509,7 @@ function renderShareChart() {
                 clientTasks.filter(t => t.type === 'Social Media' && t.status === 'Published/Closed').length,
                 getPRPublicationsCount(clientTasks)
             ];
-            bgColors = ['#10b981', '#8b5cf6'];
+            bgColors = ['#10b981', '#9333ea'];
         } else if (state.activeClient === "Kompact AI") {
             categories = ['Social Media', 'PR Update', 'Digital Campaigns'];
             dataVals = [
@@ -6281,14 +6517,14 @@ function renderShareChart() {
                 getPRPublicationsCount(clientTasks),
                 clientTasks.filter(t => t.type === 'Digital Campaigns' && t.status === 'Published/Closed').length
             ];
-            bgColors = ['#10b981', '#8b5cf6', '#a855f7'];
+            bgColors = ['#10b981', '#9333ea', '#e60099'];
         } else if (state.activeClient === "BT Group") {
             categories = ['Social Media', 'Creative / Collateral'];
             dataVals = [
                 clientTasks.filter(t => t.type === 'Social Media' && t.status === 'Published/Closed').length,
                 clientTasks.filter(t => t.type === 'Creative / Collateral' && t.status === 'Published/Closed').length
             ];
-            bgColors = ['#10b981', '#f59e0b'];
+            bgColors = ['#10b981', '#ffaa2b'];
         } else if (state.activeClient === "Greenshine Solar") {
             categories = ['Social Media', 'PR Update', 'Creative / Collateral', 'Digital Campaigns'];
             dataVals = [
@@ -6297,7 +6533,7 @@ function renderShareChart() {
                 clientTasks.filter(t => t.type === 'Creative / Collateral' && t.status === 'Published/Closed').length,
                 clientTasks.filter(t => t.type === 'Digital Campaigns' && t.status === 'Published/Closed').length
             ];
-            bgColors = ['#10b981', '#8b5cf6', '#f59e0b', '#ec4899'];
+            bgColors = ['#10b981', '#9333ea', '#ffaa2b', '#e60099'];
         } else {
             categories = ['Social Media', 'PR Update', 'Creative / Collateral'];
             dataVals = [
@@ -6305,14 +6541,14 @@ function renderShareChart() {
                 getPRPublicationsCount(clientTasks),
                 clientTasks.filter(t => t.type === 'Creative / Collateral' && t.status === 'Published/Closed').length
             ];
-            bgColors = ['#10b981', '#8b5cf6', '#f59e0b'];
+            bgColors = ['#10b981', '#9333ea', '#ffaa2b'];
         }
     }
 
     if (state.charts.share) state.charts.share.destroy();
 
     const isDark = document.documentElement.getAttribute("data-theme") === "dark";
-    const labelColor = isDark ? "#9ca3af" : "#4b5563";
+    const labelColor = isDark ? "rgba(249, 245, 248, 0.72)" : "#3a3446";
 
     state.charts.share = new Chart(ctx, {
         type: 'doughnut',
@@ -6321,8 +6557,8 @@ function renderShareChart() {
             datasets: [{
                 data: dataVals,
                 backgroundColor: bgColors,
-                borderWidth: isDark ? 2 : 1,
-                borderColor: isDark ? '#121829' : '#ffffff'
+                borderWidth: 2,
+                borderColor: isDark ? '#140f20' : '#ffffff'
             }]
         },
         options: {
@@ -6331,10 +6567,10 @@ function renderShareChart() {
             plugins: {
                 legend: {
                     position: 'bottom',
-                    labels: { color: labelColor, font: { family: 'Inter', size: 11 } }
+                    labels: { color: labelColor, font: { family: "'Plus Jakarta Sans', sans-serif", size: 12 }, usePointStyle: true, pointStyle: 'rect', boxWidth: 10, boxHeight: 10 }
                 }
             },
-            cutout: '65%'
+            cutout: '70%'
         }
     });
 }
